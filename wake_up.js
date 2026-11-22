@@ -8,6 +8,7 @@ const { normalizeChatCompletionsUrl } = require("./api_url");
 const { isSpecialEventContent } = require("./special_events");
 const { buildPushBodies, hasVisiblePushContent } = require("./push_messages");
 const { availableModelIds, buildModelRoutes, resolveModelRoute } = require("./model_routes");
+const { readLastChatAt } = require("./activity_state");
 const {
   formatDateTimeInTimeZone,
   getDatePartsInTimeZone,
@@ -19,6 +20,7 @@ const {
 // 批注 2026-08-10：与 Gateway 共用同一 DATA_DIR；未配置时仍落回项目目录，保护旧 VPS/本机部署。
 const DATA_DIR = ensureDataDir();
 const TIMELINE_PATH = runtimeFile("enhanced_messages.json");
+const ACTIVITY_PATH = runtimeFile("activity_state.json");
 const PORT = Number(process.env.PORT) || 3000;
 const GATEWAY_BASE_URL = (process.env.GATEWAY_BASE_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
 const GATEWAY_URL = `${GATEWAY_BASE_URL}/internal/wake-event`;
@@ -363,6 +365,7 @@ function parseTimelineTimestamp(value) {
 }
 
 function getLastActivityTime(messages) {
+  let lastMessageTime = null;
   const reversed = [...messages].reverse();
   for (const msg of reversed) {
     if (msg.role === "user" || (msg.role === "assistant" && isSpecialEventContent(msg.content))) {
@@ -370,17 +373,23 @@ function getLastActivityTime(messages) {
       // 批注 2026-07-15：兼容 Kelivo 时间前缀 "YYYY-MM-DDHH:mm"；
       // 旧的 "YYYY-MM-DD HH:mm" 仍然可用，避免无空格时间导致 wake-up 误判没有用户时间。
       const parsed = parseTimelineTimestamp(content);
-      if (parsed) return parsed;
+      if (parsed) {
+        lastMessageTime = parsed;
+        break;
+      }
     }
   }
-  return null;
+
+  const lastChatAt = readLastChatAt(ACTIVITY_PATH);
+  if (lastChatAt && (!lastMessageTime || lastChatAt > lastMessageTime)) return lastChatAt;
+  return lastMessageTime;
 }
 
 function stripPosition(messages) {
   return messages.map(({ position, ...rest }) => rest);
 }
 
-function buildWakePrompt(currentTime, diffMinutes, weatherContext = "", lastUserContext = "", lastProactiveContext = "") {
+function buildWakePrompt(currentTime, diffMinutes, weatherContext = "", lastUserContext = "", lastProactiveContext = "", lastAssistantContext = "") {
   // 优先读取独立的提示词文件（推荐方式）
   const promptFile = path.join(__dirname, "wake_prompt.txt");
   if (fs.existsSync(promptFile)) {
@@ -415,6 +424,7 @@ function buildWakePrompt(currentTime, diffMinutes, weatherContext = "", lastUser
 - 距离最近一次聊天或主动行为：${diffMinutes} 分钟
 - 最近一条用户消息：${lastUserContext || "无"}
 - 最近一次主动消息：${lastProactiveContext || "无"}
+- 你最后一条聊天回复：${lastAssistantContext || "无"}
 ${weatherContext ? `\n${weatherContext}\n` : ""}
 
 ## 输出格式
@@ -426,6 +436,7 @@ ${forceSend
 - 禁止输出标题、序号、正文、旁白、动作描写、心理活动、括号解释、Markdown 或代码块。
 - 手机通知标题固定是 🐈‍⬛，正文里不要重复写标题。
 - 必须自然承接最近一条用户消息或最近正在聊的话题，不要突然换话题，也不要编造没有发生过的事情。
+- 必须承接你自己最后一条聊天回复，不能像第一次认识用户一样重新开场，也不要重复问已经问过的问题。
 - 不要重复最近一次主动消息的内容、句式和开场白。如果只能重复上一轮，就换一个自然话题或输出 [NO_ACTION]。
 ${forceSend ? "- 即使本次必须联系，也只能从最近上下文、当前时段或天气中自然延伸，不能说无关内容。" : ""}
 ${forceSend
@@ -468,12 +479,19 @@ async function runWakeUp() {
   const lastProactiveContext = lastProactiveEvent
     ? normalizeContentToText(lastProactiveEvent.content).slice(0, 700)
     : "";
+  const lastAssistantEvent = [...messages].reverse().find(msg =>
+    msg.role === "assistant" && !isSpecialEventContent(msg.content)
+  );
+  const lastAssistantContext = lastAssistantEvent
+    ? normalizeContentToText(lastAssistantEvent.content).slice(0, 700)
+    : "";
   const wakePrompt = buildWakePrompt(
     getChinaTimeString(),
     diffMinutes,
     weatherContext,
     lastUserContext,
-    lastProactiveContext
+    lastProactiveContext,
+    lastAssistantContext
   );
   const cleanMessages = stripPosition(messages);
 

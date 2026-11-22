@@ -16,6 +16,7 @@ const { isSpecialEventContent } = require("./special_events");
 const { decideRequestAccess } = require("./network_access");
 const { injectEventMemory } = require("./event_memory");
 const { availableModelIds, buildModelRoutes, modelsUrlForRoute, resolveModelRoute } = require("./model_routes");
+const { recordChatActivity } = require("./activity_state");
 const {
   formatDateTimeInTimeZone,
   resolveTimeZone,
@@ -51,6 +52,7 @@ const IS_RAILWAY_RUNTIME = Boolean(
 const DATA_DIR = ensureDataDir();
 const TIMELINE_FILE = runtimeFile("enhanced_messages.json");
 const TIMESTAMP_DB_FILE = runtimeFile("message_timestamps.json");
+const ACTIVITY_FILE = runtimeFile("activity_state.json");
 // 批注 2026-07-17：管理页保存 .env 后要让 PM2 刷新进程环境；保留原进程名，
 // 只补 --update-env，避免用户改完推送配置却继续运行旧值。
 const DEFAULT_RESTART_COMMAND = "pm2 restart gateway wake-up --update-env";
@@ -597,6 +599,7 @@ app.post("/v1/chat/completions", async (req, reply) => {
     const body = req.body;
     const requestedModel = String(body?.model || process.env.MODEL_NAME || configuredModelName()).trim();
     const selectedRoute = resolveModelRoute(MODEL_ROUTES, requestedModel, process.env.MODEL_NAME);
+    recordChatActivity(ACTIVITY_FILE, requestedModel);
     // 批注 2026-07-15：公开部署时日志不能默认写入完整上下文；
     // 这里只保留请求摘要，避免 system prompt、记忆和聊天正文进入 pm2 日志。
     console.log(JSON.stringify({
