@@ -9,6 +9,7 @@ const { isSpecialEventContent } = require("./special_events");
 const { buildPushBodies, hasVisiblePushContent } = require("./push_messages");
 const { availableModelIds, buildModelRoutes, resolveModelRoute } = require("./model_routes");
 const { readLastChatAt } = require("./activity_state");
+const { cleanConversationContent, selectLastRound } = require("./conversation_context");
 const {
   formatDateTimeInTimeZone,
   getDatePartsInTimeZone,
@@ -471,7 +472,7 @@ async function runWakeUp() {
   const weatherContext = await fetchWeatherContext();
   const lastUserMessage = [...messages].reverse().find(msg => msg.role === "user");
   const lastUserContext = lastUserMessage
-    ? normalizeContentToText(lastUserMessage.content).slice(0, 500)
+    ? cleanConversationContent(normalizeContentToText(lastUserMessage.content), 500)
     : "";
   const lastProactiveEvent = [...messages].reverse().find(msg =>
     msg.role === "assistant" && /刚刚(?:给.*?发了.*?推送|发送了推送)/.test(normalizeContentToText(msg.content))
@@ -483,7 +484,7 @@ async function runWakeUp() {
     msg.role === "assistant" && !isSpecialEventContent(msg.content)
   );
   const lastAssistantContext = lastAssistantEvent
-    ? normalizeContentToText(lastAssistantEvent.content).slice(0, 700)
+    ? cleanConversationContent(normalizeContentToText(lastAssistantEvent.content), 700)
     : "";
   const wakePrompt = buildWakePrompt(
     getChinaTimeString(),
@@ -495,23 +496,14 @@ async function runWakeUp() {
   );
   const cleanMessages = stripPosition(messages);
 
-  const recentMessages = cleanMessages
-    .filter(msg => msg.role !== "system")
-    .filter(msg => {
-      const c = normalizeContentToText(msg.content);
-      return !c.includes("<memories>") && !c.includes("记忆库使用策略");
-    })
-    .slice(-24);
+  const recentMessages = selectLastRound(cleanMessages);
 
   const historyText = recentMessages
     .map(msg => {
       const userDisplay = process.env.USER_DISPLAY_NAME || "用户";
       const aiDisplay = process.env.AI_DISPLAY_NAME || "AI";
       const role = msg.role === "user" ? userDisplay : aiDisplay;
-      let content = normalizeContentToText(msg.content);
-      if (content.includes("## Memories")) {
-        content = content.split("## Memories")[0];
-      }
+      const content = cleanConversationContent(normalizeContentToText(msg.content));
       return `[${role}] ${content}`;
     })
     .join("\n\n");
