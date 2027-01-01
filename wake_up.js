@@ -11,6 +11,12 @@ const { availableModelIds, buildModelRoutes, resolveModelRoute } = require("./mo
 const { readLastChatAt } = require("./activity_state");
 const { cleanConversationContent, selectLastRound } = require("./conversation_context");
 const {
+  lastRoundFingerprint,
+  readWakeGateState,
+  shouldSkipUnchangedModelCall,
+  writeWakeGateState
+} = require("./wake_gate");
+const {
   formatDateTimeInTimeZone,
   getDatePartsInTimeZone,
   getHourInTimeZone,
@@ -37,6 +43,9 @@ const WAKE_UPSTREAM_TIMEOUT_MS = readPositiveTimeout("WAKE_UPSTREAM_TIMEOUT_MS",
 const PUSH_MAX_MESSAGES = readNumberEnv("PUSH_MAX_MESSAGES", 4, { min: 1, max: 8 });
 const PUSH_MAX_MESSAGE_CHARS = readNumberEnv("PUSH_MAX_MESSAGE_CHARS", 48, { min: 12, max: 200 });
 const BARK_GROUP = String(process.env.BARK_GROUP || "dylan-heartbeat").trim() || "dylan-heartbeat";
+const WAKE_GATE_PATH = runtimeFile("wake_gate_state.json");
+const NO_CHANGE_SKIP_START_HOUR = readNumberEnv("WAKE_NO_CHANGE_SKIP_START_HOUR", 23, { min: 0, max: 23 });
+const NO_CHANGE_SKIP_END_HOUR = readNumberEnv("WAKE_NO_CHANGE_SKIP_END_HOUR", 9, { min: 0, max: 23 });
 
 function readPositiveTimeout(key, fallback) {
   const value = Number(process.env[key]);
@@ -469,6 +478,22 @@ async function runWakeUp() {
     return;
   }
 
+  const cleanMessages = stripPosition(messages);
+  const recentMessages = selectLastRound(cleanMessages);
+  const currentFingerprint = lastRoundFingerprint(recentMessages);
+  const currentHour = getHourInTimeZone(new Date(), TIME_ZONE);
+  const gateState = readWakeGateState(WAKE_GATE_PATH);
+  if (shouldSkipUnchangedModelCall({
+    hour: currentHour,
+    startHour: NO_CHANGE_SKIP_START_HOUR,
+    endHour: NO_CHANGE_SKIP_END_HOUR,
+    currentFingerprint,
+    savedFingerprint: gateState.fingerprint
+  })) {
+    console.log("\n当前时段无新的聊天变化，跳过模型调用\n");
+    return;
+  }
+
   const weatherContext = await fetchWeatherContext();
   const lastUserMessage = [...messages].reverse().find(msg => msg.role === "user");
   const lastUserContext = lastUserMessage
@@ -494,10 +519,6 @@ async function runWakeUp() {
     lastProactiveContext,
     lastAssistantContext
   );
-  const cleanMessages = stripPosition(messages);
-
-  const recentMessages = selectLastRound(cleanMessages);
-
   const historyText = recentMessages
     .map(msg => {
       const userDisplay = process.env.USER_DISPLAY_NAME || "用户";
@@ -658,6 +679,11 @@ ${historyText}`
       }
     }
   }
+
+  writeWakeGateState(WAKE_GATE_PATH, {
+    fingerprint: currentFingerprint,
+    evaluatedAt: new Date().toISOString()
+  });
 
   try {
     const eventResponse = await fetch(GATEWAY_URL, {
